@@ -16,19 +16,45 @@ API REST para gestionar clientes, construida con **FastAPI**, **Pydantic v2**, *
 
 ## Endpoints
 
-| Método  | Ruta                              | Éxito | Errores          |
-| ------- | --------------------------------- | ----- | ---------------- |
-| `GET`   | `/health`                         | 200   | —                |
-| `POST`  | `/customers`                      | 201   | 409, 422         |
-| `GET`   | `/customers?status=ACTIVE`        | 200   | 422              |
-| `GET`   | `/customers/{customer_id}`        | 200   | 404, 422         |
-| `PATCH` | `/customers/{customer_id}/status` | 200   | 404, 422         |
+| Método  | Ruta                              | Auth      | Éxito | Errores       |
+| ------- | --------------------------------- | --------- | ----- | ------------- |
+| `GET`   | `/health`                         | pública   | 200   | —             |
+| `POST`  | `/customers`                      | API key   | 201   | 401, 409, 422 |
+| `GET`   | `/customers?status=ACTIVE`        | API key   | 200   | 401, 422      |
+| `GET`   | `/customers/{customer_id}`        | API key   | 200   | 401, 404, 422 |
+| `PATCH` | `/customers/{customer_id}/status` | API key   | 200   | 401, 404, 422 |
 
+- **401 Unauthorized**: falta el header `X-API-Key` o no coincide.
+- **503 Service Unavailable**: el servidor no tiene `API_KEY` configurada (falla cerrado en vez de quedar abierto).
 - **409 Conflict**: el email ya existe (comparación sin distinguir mayúsculas).
 - **404 Not Found**: el cliente no existe.
 - **422 Unprocessable Entity**: email con formato inválido, estado fuera de `ACTIVE/PENDING/BLOCKED`, campos faltantes o extra, `customer_id <= 0`.
 
-Documentación interactiva: <http://localhost:8000/docs> (Swagger) y <http://localhost:8000/redoc>.
+Documentación interactiva: <http://localhost:8000/docs> (Swagger) y <http://localhost:8000/redoc>. En Swagger, usá el botón **Authorize** e ingresá la API key.
+
+## Autenticación
+
+Los endpoints de `/customers` requieren el header `X-API-Key`. El valor se configura con la variable de entorno `API_KEY`; en `docker compose` el default de desarrollo es `dev-api-key-change-me`.
+
+```bash
+# Generar una key segura y levantar con ella
+export API_KEY=$(python -c "import secrets; print(secrets.token_urlsafe(32))")
+docker compose up --build
+```
+
+La key se compara en tiempo constante (`secrets.compare_digest`). `/health` queda público para que lo usen balanceadores y orquestadores. La API key autentica al cliente pero no cifra el tráfico: en un entorno real la API debe exponerse solo detrás de HTTPS (TLS), de lo contrario la key viaja en texto plano.
+
+## Datos de demo
+
+Con `SEED_DEMO_DATA=true` (activado en `docker-compose.yml`) se crean al arrancar tres clientes, uno por estado. Es idempotente: reiniciar no los duplica.
+
+| Nombre            | Email                           | Estado    |
+| ----------------- | ------------------------------- | --------- |
+| Ana Activa        | `ana.activa@example.com`        | `ACTIVE`  |
+| Pedro Pendiente   | `pedro.pendiente@example.com`   | `PENDING` |
+| Beatriz Bloqueada | `beatriz.bloqueada@example.com` | `BLOCKED` |
+
+También se pueden cargar a mano con `python -m app.seed`. No van en una migración para que nunca lleguen a una base productiva.
 
 ## Ejecución con Docker (recomendado)
 
@@ -60,33 +86,39 @@ uvicorn app.main:app --reload
 ## Ejemplos de consumo
 
 ```bash
-# Health check
+KEY="X-API-Key: dev-api-key-change-me"
+
+# Health check (público)
 curl http://localhost:8000/health
 # {"status":"ok"}
 
+# Sin API key
+curl http://localhost:8000/customers
+# 401 {"detail":"Invalid or missing API key"}
+
 # Crear cliente
-curl -X POST http://localhost:8000/customers \
+curl -X POST http://localhost:8000/customers -H "$KEY" \
   -H "Content-Type: application/json" \
   -d '{"name": "Juan Pérez", "email": "juan@example.com"}'
-# 201 {"id":1,"name":"Juan Pérez","email":"juan@example.com","status":"PENDING","created_at":"2026-11-27T19:37:35.745071Z"}
+# 201 {"id":4,"name":"Juan Pérez","email":"juan@example.com","status":"PENDING","created_at":"2026-11-27T19:37:35.745071Z"}
 
 # Email duplicado
-curl -X POST http://localhost:8000/customers \
+curl -X POST http://localhost:8000/customers -H "$KEY" \
   -H "Content-Type: application/json" \
   -d '{"name": "Juan", "email": "JUAN@example.com"}'
 # 409 {"detail":"A customer with email 'juan@example.com' already exists"}
 
 # Listar (opcionalmente filtrando por estado)
-curl http://localhost:8000/customers
-curl "http://localhost:8000/customers?status=ACTIVE"
+curl -H "$KEY" http://localhost:8000/customers
+curl -H "$KEY" "http://localhost:8000/customers?status=BLOCKED"
 
 # Obtener uno
-curl http://localhost:8000/customers/1
-curl http://localhost:8000/customers/99
+curl -H "$KEY" http://localhost:8000/customers/1
+curl -H "$KEY" http://localhost:8000/customers/99
 # 404 {"detail":"Customer 99 not found"}
 
 # Actualizar estado
-curl -X PATCH http://localhost:8000/customers/1/status \
+curl -X PATCH http://localhost:8000/customers/4/status -H "$KEY" \
   -H "Content-Type: application/json" \
   -d '{"status": "ACTIVE"}'
 # 200 {..., "status":"ACTIVE", ...}
@@ -113,7 +145,7 @@ mypy                                   # tipos (modo strict)
 bandit -c pyproject.toml -r app alembic   # análisis de seguridad
 ```
 
-Los tests cubren, entre otros: alta correcta con estado `PENDING`, email duplicado (incluso con distinta capitalización), email inválido, cliente inexistente (404), estado inválido (422), filtro por estado y la condición de carrera en el alta (violación del índice único traducida a 409).
+Los tests cubren, entre otros: API key ausente, inválida o no configurada (401/503), seed idempotente, alta correcta con estado `PENDING`, email duplicado (incluso con distinta capitalización), email inválido, cliente inexistente (404), estado inválido (422), filtro por estado y la condición de carrera en el alta (violación del índice único traducida a 409).
 
 ## CI (GitHub Actions)
 
@@ -134,9 +166,11 @@ Los tests cubren, entre otros: alta correcta con estado `PENDING`, email duplica
 ```
 app/
 ├── main.py                  # create_app(): routers + manejadores de errores
+├── seed.py                  # datos de demo (python -m app.seed)
 ├── api/
 │   ├── deps.py              # inyección de sesión y servicio
 │   ├── errors.py            # excepciones de dominio → respuestas HTTP
+│   ├── security.py          # validación de la API key
 │   └── routes/              # endpoints (solo HTTP, sin lógica de negocio)
 ├── core/
 │   ├── config.py            # settings vía variables de entorno
