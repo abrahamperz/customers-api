@@ -19,12 +19,13 @@ API REST para gestionar clientes, construida con **FastAPI**, **Pydantic v2**, *
 | Método  | Ruta                              | Auth      | Éxito | Errores       |
 | ------- | --------------------------------- | --------- | ----- | ------------- |
 | `GET`   | `/health`                         | pública   | 200   | —             |
-| `POST`  | `/customers`                      | API key   | 201   | 401, 409, 422 |
-| `GET`   | `/customers?status=ACTIVE`        | API key   | 200   | 401, 422      |
-| `GET`   | `/customers/{customer_id}`        | API key   | 200   | 401, 404, 422 |
-| `PATCH` | `/customers/{customer_id}/status` | API key   | 200   | 401, 404, 422 |
+| `POST`  | `/customers`                      | API key   | 201   | 401, 409, 422, 429 |
+| `GET`   | `/customers?status=ACTIVE`        | API key   | 200   | 401, 422, 429 |
+| `GET`   | `/customers/{customer_id}`        | API key   | 200   | 401, 404, 422, 429 |
+| `PATCH` | `/customers/{customer_id}/status` | API key   | 200   | 401, 404, 422, 429 |
 
 - **401 Unauthorized**: falta el header `X-API-Key` o no coincide.
+- **429 Too Many Requests**: se superó el límite de 5 peticiones por minuto (ver [Rate limit](#rate-limit)).
 - **503 Service Unavailable**: el servidor no tiene `API_KEY` configurada (falla cerrado en vez de quedar abierto).
 - **409 Conflict**: el email ya existe (comparación sin distinguir mayúsculas).
 - **404 Not Found**: el cliente no existe.
@@ -43,6 +44,15 @@ docker compose up --build
 ```
 
 La key se compara en tiempo constante (`secrets.compare_digest`). `/health` queda público para que lo usen balanceadores y orquestadores. La API key autentica al cliente pero no cifra el tráfico: en un entorno real la API debe exponerse solo detrás de HTTPS (TLS), de lo contrario la key viaja en texto plano.
+
+## Rate limit
+
+Los endpoints de `/customers` aceptan como máximo **5 peticiones por minuto por IP**, con ventana deslizante y sumando todos los endpoints. La sexta responde `429` con `Retry-After` (segundos a esperar). Cada respuesta incluye `X-RateLimit-Limit` y `X-RateLimit-Remaining`.
+
+- Se aplica **antes** de validar la API key, así que también limita los intentos de adivinarla.
+- `/health` no tiene límite, porque los healthchecks lo consultan seguido.
+- Configurable con `RATE_LIMIT_REQUESTS` y `RATE_LIMIT_WINDOW_SECONDS`.
+- El estado vive en memoria del proceso: funciona con una sola instancia. Con varias réplicas habría que pasarlo a Redis, y detrás de un proxy habría que identificar al cliente por `X-Forwarded-For` de confianza.
 
 ## Datos de demo
 
@@ -145,7 +155,7 @@ mypy                                   # tipos (modo strict)
 bandit -c pyproject.toml -r app alembic   # análisis de seguridad
 ```
 
-Los tests cubren, entre otros: API key ausente, inválida o no configurada (401/503), seed idempotente, alta correcta con estado `PENDING`, email duplicado (incluso con distinta capitalización), email inválido, cliente inexistente (404), estado inválido (422), filtro por estado y la condición de carrera en el alta (violación del índice único traducida a 409).
+Los tests cubren, entre otros: rate limit (sexta petición → 429, ventana deslizante, `/health` sin límite), API key ausente, inválida o no configurada (401/503), seed idempotente, alta correcta con estado `PENDING`, email duplicado (incluso con distinta capitalización), email inválido, cliente inexistente (404), estado inválido (422), filtro por estado y la condición de carrera en el alta (violación del índice único traducida a 409).
 
 ## CI (GitHub Actions)
 
@@ -171,10 +181,12 @@ app/
 │   ├── deps.py              # inyección de sesión y servicio
 │   ├── errors.py            # excepciones de dominio → respuestas HTTP
 │   ├── security.py          # validación de la API key
+│   ├── rate_limit.py        # dependencia de rate limit (429)
 │   └── routes/              # endpoints (solo HTTP, sin lógica de negocio)
 ├── core/
 │   ├── config.py            # settings vía variables de entorno
-│   └── exceptions.py        # errores de dominio
+│   ├── exceptions.py        # errores de dominio
+│   └── rate_limit.py        # limitador de ventana deslizante
 ├── db/                      # Base declarativa y sesión
 ├── models/                  # modelos SQLAlchemy
 ├── repositories/            # acceso a datos
