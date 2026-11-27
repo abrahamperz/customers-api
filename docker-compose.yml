@@ -19,8 +19,21 @@ services:
     build: .
     environment:
       DATABASE_URL: postgresql+psycopg://customers:customers@db:5432/customers
+      # Solo para desarrollo local; en otro entorno definí API_KEY en el shell o en .env.
+      API_KEY: ${API_KEY:-dev-api-key-change-me}
+      SEED_DEMO_DATA: "true"
     ports:
       - "8000:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
     depends_on:
       db:
         condition: service_healthy
