@@ -1,4 +1,5 @@
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from typing import Any
 
 import pytest
@@ -17,6 +18,7 @@ from app.main import create_app
 TEST_API_KEY = "test-api-key"
 
 CreateCustomer = Callable[..., dict[str, Any]]
+MakeClient = Callable[..., TestClient]
 
 
 @pytest.fixture
@@ -34,18 +36,31 @@ def session_factory() -> Iterator[sessionmaker[Session]]:
 
 
 @pytest.fixture
-def client(session_factory: sessionmaker[Session]) -> Iterator[TestClient]:
-    """Cliente HTTP autenticado con la API key de test."""
+def make_client(session_factory: sessionmaker[Session]) -> Iterator[MakeClient]:
+    """Fábrica de clientes HTTP autenticados; acepta overrides de Settings."""
 
     def override_get_db() -> Iterator[Session]:
         with session_factory() as session:
             yield session
 
-    app = create_app()
-    app.dependency_overrides[get_db] = override_get_db
-    app.dependency_overrides[get_settings] = lambda: Settings(api_key=SecretStr(TEST_API_KEY))
-    with TestClient(app, headers={API_KEY_HEADER: TEST_API_KEY}) as test_client:
-        yield test_client
+    with ExitStack() as stack:
+
+        def _make(**overrides: Any) -> TestClient:
+            # Límite alto por defecto para que el rate limit no interfiera con el resto de tests.
+            settings = Settings(
+                **{"api_key": SecretStr(TEST_API_KEY), "rate_limit_requests": 1000, **overrides}
+            )
+            app = create_app(settings)
+            app.dependency_overrides[get_db] = override_get_db
+            app.dependency_overrides[get_settings] = lambda: settings
+            return stack.enter_context(TestClient(app, headers={API_KEY_HEADER: TEST_API_KEY}))
+
+        yield _make
+
+
+@pytest.fixture
+def client(make_client: MakeClient) -> TestClient:
+    return make_client()
 
 
 @pytest.fixture

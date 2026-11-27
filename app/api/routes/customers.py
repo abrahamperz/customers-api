@@ -4,6 +4,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Path, Query, status
 
 from app.api.deps import CustomerServiceDep
+from app.api.rate_limit import enforce_rate_limit
 from app.api.security import verify_api_key
 from app.models.customer import Customer, CustomerStatus
 from app.schemas.common import ErrorResponse
@@ -12,8 +13,12 @@ from app.schemas.customer import CustomerCreate, CustomerRead, CustomerStatusUpd
 router = APIRouter(
     prefix="/customers",
     tags=["customers"],
-    dependencies=[Depends(verify_api_key)],
-    responses={status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse}},
+    # El rate limit va antes que la auth para frenar también los intentos de adivinar la key.
+    dependencies=[Depends(enforce_rate_limit), Depends(verify_api_key)],
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse},
+        status.HTTP_429_TOO_MANY_REQUESTS: {"model": ErrorResponse},
+    },
 )
 
 CustomerId = Annotated[int, Path(gt=0, description="ID del cliente")]
