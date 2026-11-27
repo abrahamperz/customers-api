@@ -1,14 +1,20 @@
 from collections.abc import Sequence
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Path, Query, status
+from fastapi import APIRouter, Depends, Path, Query, status
 
 from app.api.deps import CustomerServiceDep
+from app.api.security import verify_api_key
 from app.models.customer import Customer, CustomerStatus
 from app.schemas.common import ErrorResponse
 from app.schemas.customer import CustomerCreate, CustomerRead, CustomerStatusUpdate
 
-router = APIRouter(prefix="/customers", tags=["customers"])
+router = APIRouter(
+    prefix="/customers",
+    tags=["customers"],
+    dependencies=[Depends(verify_api_key)],
+    responses={status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse}},
+)
 
 CustomerId = Annotated[int, Path(gt=0, description="ID del cliente")]
 NOT_FOUND: dict[int | str, dict[str, Any]] = {status.HTTP_404_NOT_FOUND: {"model": ErrorResponse}}

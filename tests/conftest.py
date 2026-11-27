@@ -3,39 +3,49 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.api.security import API_KEY_HEADER
+from app.core.config import Settings, get_settings
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import create_app
+
+TEST_API_KEY = "test-api-key"
 
 CreateCustomer = Callable[..., dict[str, Any]]
 
 
 @pytest.fixture
-def client() -> Iterator[TestClient]:
-    """Cliente HTTP contra una SQLite en memoria, aislada por test."""
+def session_factory() -> Iterator[sessionmaker[Session]]:
+    """SQLite en memoria, aislada por test."""
     engine = create_engine(
         "sqlite+pysqlite:///:memory:",
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
     Base.metadata.create_all(engine)
-    testing_session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    yield sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    Base.metadata.drop_all(engine)
+    engine.dispose()
+
+
+@pytest.fixture
+def client(session_factory: sessionmaker[Session]) -> Iterator[TestClient]:
+    """Cliente HTTP autenticado con la API key de test."""
 
     def override_get_db() -> Iterator[Session]:
-        with testing_session() as session:
+        with session_factory() as session:
             yield session
 
     app = create_app()
     app.dependency_overrides[get_db] = override_get_db
-    with TestClient(app) as test_client:
+    app.dependency_overrides[get_settings] = lambda: Settings(api_key=SecretStr(TEST_API_KEY))
+    with TestClient(app, headers={API_KEY_HEADER: TEST_API_KEY}) as test_client:
         yield test_client
-
-    Base.metadata.drop_all(engine)
-    engine.dispose()
 
 
 @pytest.fixture
